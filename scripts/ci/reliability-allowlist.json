@@ -1017,12 +1017,6 @@
       "file": "scripts/build/generate-update-manifest.mjs",
       "fingerprint": "import { execFile as execFileCallback } from 'node:child_process';",
       "reason": "Build-time update packager runs fixed-argv /usr/bin/ditto with explicit timeout and maxBuffer bounds."
-    },
-    {
-      "rule": "node-child-process-boundary",
-      "file": "scripts/release/trigger-release.mjs",
-      "fingerprint": "import { execFile as execFileCallback } from 'node:child_process';",
-      "reason": "Release trigger CLI runs fixed-argv gh and git commands with a 30-second timeout, 8 MiB maxBuffer cap, and no shell."
     }
   ]
 }

@@ -1,27 +1,32 @@
 # Releasing Exec
 
-Releases are manual.
-Nothing publishes on a push, a tag, or a schedule.
+Releases are automated with `release-please` and Conventional Commits.
 There is no Apple Developer ID yet, so builds are not notarized.
-Trust comes from the update signing key built into the app.
+Trust comes from the Ed25519 update signing key built into the app.
 
-## Run a release
+## How a release happens
 
-```bash
-make release-dry-run            # prints the next version, dispatches nothing
-make release                    # publishes: dispatches desktop-release with publish=true
-make release VERSION=0.2.0      # explicit version
-```
+1. Merge pull requests to `main` using Conventional Commit PR titles (enforced by `.github/workflows/pr-title.yml`):
+   - `fix:` bumps the patch version
+   - `feat:` bumps the patch version pre-1.0 (`bump-patch-for-minor-pre-major: true`)
+   - `feat!:` or `BREAKING CHANGE:` bumps the minor version pre-1.0 (`bump-minor-pre-major: true`)
+   - Add a `Release-As: X.Y.Z` commit footer to request an explicit version.
+2. On every push to `main`, `.github/workflows/release-please.yml` opens or updates a single Release PR (`chore(main): release X.Y.Z`) that bumps `.release-please-manifest.json`, `CHANGELOG.md`, `apps/desktop/package.json`, and `apps/desktop/src-tauri/tauri.conf.json`.
+3. Review and merge the Release PR.
+   - Note: if `RELEASE_PLEASE_TOKEN` is not configured, GitHub does not automatically trigger `pull_request` workflows on PRs opened by `GITHUB_TOKEN`. Close and reopen the Release PR once to run required CI checks, or add a PAT/GitHub App token as the `RELEASE_PLEASE_TOKEN` repository secret.
+4. Merging the Release PR causes `release-please.yml` to create tag `vX.Y.Z` and a **draft** GitHub Release with generated notes, then immediately invoke `.github/workflows/desktop-release.yml` via `workflow_call`:
+   - Builds Apple Silicon (`arm64`) and Intel (`x86_64`) DMGs, update archives, and dSYMs in the `Release` GitHub Environment.
+   - Smoke-tests each DMG and verifies every Ed25519 signature.
+   - Merges `latest.json`, attaches all assets and install notes to the draft release, verifies the exact asset count, promotes the release to `latest`, and verifies `/releases/latest/download/*` byte-for-byte.
 
-Or open Actions, desktop-release, Run workflow, and tick publish.
-A publish run must be on `main`, needs green CI for that exact commit, and waits for you to approve the `Release` environment.
+Because `release-please` creates a draft release first, `/releases/latest` continues serving the previous release until every asset is built, verified, and uploaded.
 
 ## Rehearse without publishing
 
-Run desktop-release from any branch with publish left unticked.
-It builds Apple Silicon and Intel, signs with a throwaway key, merges the manifest, and uploads the result as an artifact.
+Open **Actions > desktop-release > Run workflow** on any branch with `publish` left unticked (`false`).
+It builds Apple Silicon and Intel using the version in `.release-please-manifest.json` (or an explicit `version` override), signs with a throwaway key, merges the manifest, and uploads the result as an artifact.
 Nothing is published and the real keys are never read.
-Do this after any change to the build, the Dependabot bumps, or the workflow itself.
+Do this after any change to the build, Dependabot bumps, or the workflow itself.
 
 ## What a release contains
 
@@ -37,12 +42,13 @@ The landing page links to `https://github.com/exec-labs-hq/exec/releases/latest/
 The app reads `https://github.com/exec-labs-hq/exec/releases/latest/download/latest.json`.
 Both follow whichever release is marked latest.
 
-## Secrets (GitHub Environment `Release`)
+## Secrets
 
-| Secret | Created with |
-|---|---|
-| `EXEC_UPDATE_SIGNING_KEY` | `make release-keypair`, store `privateKeyBase64` |
-| `MOTION3D_SIGNING_SEED_HEX` | Seed matching the verifier key pinned in `packages/editor` |
+| Secret | Scope | Created with |
+|---|---|---|
+| `EXEC_UPDATE_SIGNING_KEY` | Environment `Release` | `make release-keypair`, store `privateKeyBase64` |
+| `MOTION3D_SIGNING_SEED_HEX` | Environment `Release` | Seed matching the verifier key pinned in `packages/editor` |
+| `RELEASE_PLEASE_TOKEN` | Repository (optional) | Fine-grained PAT / GitHub App token so Release PRs trigger CI automatically |
 
 Never rotate `EXEC_UPDATE_SIGNING_KEY` casually.
 The public half is built into every installed app, so installed apps stop accepting updates signed with a new key.

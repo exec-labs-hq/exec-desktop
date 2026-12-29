@@ -42,7 +42,8 @@ bash scripts/agents/agent-verify
 
 ## Commits and pull requests
 
-- Use short, imperative commit subjects, for example `Fix tab focus after close`.
+- Use Conventional Commits for PR titles (enforced by CI): `<type>[optional (scope)][optional !]: <description>` (for example `feat(desktop): add command palette` or `fix(updater): verify signature`). Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
+- Releases are automated via `release-please` (use a `Release-As: X.Y.Z` commit footer to request an explicit version).
 - Describe what changed, why, and how you verified it.
 - Do not edit generated files or `CHANGELOG.md` by hand.
 

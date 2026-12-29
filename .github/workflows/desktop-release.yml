@@ -1,13 +1,13 @@
 name: desktop-release
 
-# Manual only. Nothing here runs on a push or a tag.
-# publish=false (the default) rehearses the whole build on any branch with throwaway keys and publishes nothing.
-# publish=true must run on main, needs the Release environment approved, and replaces the latest release.
+# Triggered automatically by release-please.yml (via workflow_call) when a Release PR merges into main,
+# or manually via workflow_dispatch (publish=false by default rehearses the full build with throwaway keys).
+# publish=true must run on main, uses the Release environment signing keys, and promotes the release atomically.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional explicit X.Y.Z override (leave blank for automatic +1)'
+        description: 'Optional explicit X.Y.Z override (defaults to .release-please-manifest.json)'
         required: false
         default: ''
         type: string
@@ -16,6 +16,28 @@ on:
         required: false
         default: false
         type: boolean
+      intel:
+        description: 'Also build Intel (x86_64) macOS DMG and update archive.'
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      publish:
+        description: 'Publish a GitHub Release and mark it latest'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Existing GitHub release tag (set by release-please, e.g. v0.1.5)'
+        required: false
+        default: ''
+        type: string
+      version:
+        description: 'Release version X.Y.Z (set by release-please, e.g. 0.1.5)'
+        required: false
+        default: ''
+        type: string
       intel:
         description: 'Also build Intel (x86_64) macOS DMG and update archive.'
         required: false
@@ -68,7 +90,7 @@ jobs:
           fi
 
       - name: Require green CI for this exact commit
-        if: inputs.publish
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -93,26 +115,45 @@ jobs:
             echo "archs=arm64" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compute next release version (+1)
+      - name: Resolve release version and tag
         id: version
         env:
-          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          version_args=(--next-from-json "$RUNNER_TEMP/releases.json")
-          if [[ -n "${INPUT_VERSION:-}" ]]; then
-            version_args+=(--override "$INPUT_VERSION")
-          fi
-          NEXT_VERSION="$(node scripts/release/versioning.mjs "${version_args[@]}")"
-          if [[ -n "$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v${NEXT_VERSION}")" ]]; then
-            echo "::error::Git tag v${NEXT_VERSION} already exists on origin." >&2
-            exit 1
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ -n "${INPUT_RELEASE_TAG:-}" ]]; then
+            if [[ ! "$INPUT_RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Invalid release_tag '${INPUT_RELEASE_TAG}'; expected vX.Y.Z." >&2
+              exit 1
+            fi
+            NEXT_VERSION="${INPUT_RELEASE_TAG#v}"
+            if [[ -n "${INPUT_VERSION:-}" && "$INPUT_VERSION" != "$NEXT_VERSION" ]]; then
+              echo "::error::version (${INPUT_VERSION}) does not match release_tag (${INPUT_RELEASE_TAG})." >&2
+              exit 1
+            fi
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+          else
+            if [[ -n "${INPUT_VERSION:-}" ]]; then
+              NEXT_VERSION="$INPUT_VERSION"
+            else
+              NEXT_VERSION="$(node -p 'JSON.parse(require("node:fs").readFileSync(".release-please-manifest.json", "utf8"))["."]')"
+            fi
+            if [[ ! "$NEXT_VERSION" =~ $SEMVER_RE ]]; then
+              echo "::error::Invalid release version '${NEXT_VERSION}'; expected strict X.Y.Z." >&2
+              exit 1
+            fi
+            RELEASE_TAG="v${NEXT_VERSION}"
+            if [[ "$PUBLISH" == "true" ]] && [[ -n "$(git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}")" ]]; then
+              echo "::error::Git tag ${RELEASE_TAG} already exists on origin." >&2
+              exit 1
+            fi
           fi
           echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "### Release v${NEXT_VERSION} (publish=${{ inputs.publish }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "### Release ${RELEASE_TAG} (publish=${PUBLISH})" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build macOS ${{ matrix.arch }}
@@ -339,7 +380,7 @@ jobs:
           done
           node scripts/release/merge-update-manifests.mjs --out out/latest.json --version "$NEXT_VERSION" \
             --repo "$GITHUB_REPOSITORY" --public-key "$first_key" "${merge_args[@]}"
-          sed "s/{{VERSION}}/${NEXT_VERSION}/g" .github/release-notes.md > out/notes.md
+          sed "s/{{VERSION}}/${NEXT_VERSION}/g" .github/release-notes.md > out/install-notes.md
           ls -l out
 
       - name: Keep the assembled release (dry run only)
@@ -354,13 +395,27 @@ jobs:
         if: inputs.publish
         run: |
           set -euo pipefail
-          gh release create "$RELEASE_TAG" \
-            --draft \
-            --target "$GITHUB_SHA" \
-            --title "Exec $RELEASE_TAG" \
-            --notes-file out/notes.md \
-            --generate-notes \
-            out/Exec_*.dmg out/Exec_*.app.zip out/Exec_*.dsyms.zip out/Exec-macOS-*.dmg out/latest.json
+          assets=(out/Exec_*.dmg out/Exec_*.app.zip out/Exec_*.dsyms.zip out/Exec-macOS-*.dmg out/latest.json)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body')"
+            if [[ "$existing_body" == *"### Install"* ]]; then
+              printf '%s\n' "$existing_body" > out/final-notes.md
+            elif [[ -n "$existing_body" ]]; then
+              printf '%s\n\n%s\n' "$existing_body" "$(cat out/install-notes.md)" > out/final-notes.md
+            else
+              cp out/install-notes.md out/final-notes.md
+            fi
+            gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
+            gh release edit "$RELEASE_TAG" --title "Exec $RELEASE_TAG" --notes-file out/final-notes.md
+          else
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --target "$GITHUB_SHA" \
+              --title "Exec $RELEASE_TAG" \
+              --notes-file out/install-notes.md \
+              --generate-notes \
+              "${assets[@]}"
+          fi
           expected="$(find out -type f \( -name 'Exec*' -o -name latest.json \) | wc -l | tr -d ' ')"
           asset_count="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
           if [[ "$asset_count" != "$expected" ]]; then

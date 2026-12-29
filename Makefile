@@ -34,7 +34,7 @@ export LIBRARY_PATH := $(if $(MACOS_CLANG_RUNTIME),$(MACOS_CLANG_RUNTIME)$(if $(
         transcript-scale transcript-soak \
         infra infra-check stop \
         engine engine-prereqs engine-test \
-        typecheck lint test build build-core build-desktop desktop-sidecars desktop-bundle-inputs desktop-app desktop-app-oss desktop-dmg build-dmg build-dmg-oss release release-dry-run release-keypair protocol protocol-check \
+        typecheck lint test build build-core build-desktop desktop-sidecars desktop-bundle-inputs desktop-app desktop-app-oss desktop-dmg build-dmg build-dmg-oss release-keypair protocol protocol-check \
         verify reliability-check reliability-faults auth-release-check fatal-deps fatal-package-proof \
         fatal-package-proof-test test-scripts \
         gates gates-rust gates-ts gates-go clean clean-build-output prune perms
@@ -77,8 +77,6 @@ help:
 	@echo "  make build-dmg-oss     Build hermetic zero-setup OSS Exec.app + DMG into desktop-build/."
 	@echo "  make desktop-dmg       Alias of build-dmg."
 	@echo "  make release-keypair   Generate an Ed25519 update-signing keypair."
-	@echo "  make release-dry-run   Preview the next automated GitHub release."
-	@echo "  make release           Trigger an automated GitHub release from main."
 	@echo "  make desktop-sidecars  Stage execd and exec-mcp for the host architecture."
 	@echo "  make desktop-bundle-inputs  Stage all generated macOS bundle inputs."
 	@echo "  make verify        Full core verification."
@@ -410,12 +408,6 @@ desktop-dmg: build-dmg
 
 release-keypair:
 	@node "$(ROOT)/scripts/build/generate-update-manifest.mjs" --generate-keypair
-
-release-dry-run:
-	@node "$(ROOT)/scripts/release/trigger-release.mjs" --dry-run $(if $(VERSION),--version "$(VERSION)",)
-
-release:
-	@node "$(ROOT)/scripts/release/trigger-release.mjs" $(if $(VERSION),--version "$(VERSION)",)
 build: build-core build-desktop
 
 verify:

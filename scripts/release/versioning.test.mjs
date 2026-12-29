@@ -5,8 +5,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  computeNextReleaseVersion,
-  parseAppleTeamId,
   parseStrictReleaseSemver,
   runVersioningCli,
   stampWorkspaceVersion,
@@ -27,60 +25,6 @@ test('parseStrictReleaseSemver parses strict X.Y.Z and vX.Y.Z and rejects non-re
   });
   for (const invalid of ['motion3d-v1', 'v0.2.0-beta.1', '0.1.0+build.1', 'v01.1.0', '0.1', '', null, undefined]) {
     assert.equal(parseStrictReleaseSemver(invalid), null);
-  }
-});
-
-test('computeNextReleaseVersion handles empty list, numeric SemVer sorting, ignored tags, and overrides', () => {
-  assert.equal(computeNextReleaseVersion([]), '0.1.0');
-  assert.equal(computeNextReleaseVersion(['v0.1.0']), '0.1.1');
-  assert.equal(computeNextReleaseVersion(['v0.1.0', 'v0.1.9']), '0.1.10');
-  assert.equal(computeNextReleaseVersion(['v0.1.10', 'v0.1.2', 'v0.1.9']), '0.1.11');
-
-  const mixedReleases = [
-    { tag_name: 'motion3d-v1', draft: false, prerelease: false },
-    { tag_name: 'v0.2.0-beta.1', draft: false, prerelease: false },
-    { tag_name: 'v0.5.0', draft: true, prerelease: false },
-    { tag_name: 'v0.4.0', draft: false, prerelease: true },
-    { tag_name: 'v0.1.0', draft: false, prerelease: false },
-    { tag_name: 'v0.1.9', draft: false, prerelease: false },
-  ];
-  assert.equal(computeNextReleaseVersion(mixedReleases), '0.1.10');
-  assert.equal(
-    computeNextReleaseVersion([
-      { tag_name: 'motion3d-v1', draft: false, prerelease: false },
-      { tag_name: 'v0.2.0-beta.1', draft: false, prerelease: false },
-      { tag_name: 'v0.3.0', draft: true, prerelease: false },
-      { tag_name: 'v0.3.0', draft: false, prerelease: true },
-    ]),
-    '0.1.0',
-  );
-
-  assert.equal(computeNextReleaseVersion(mixedReleases, { overrideVersion: '' }), '0.1.10');
-  assert.equal(computeNextReleaseVersion(mixedReleases, { overrideVersion: '0.2.0' }), '0.2.0');
-  assert.equal(computeNextReleaseVersion(mixedReleases, { overrideVersion: 'v0.2.0' }), '0.2.0');
-
-  assert.throws(() => computeNextReleaseVersion(mixedReleases, { overrideVersion: '0.1.9' }), /must be greater/);
-  assert.throws(() => computeNextReleaseVersion(mixedReleases, { overrideVersion: '0.1.8' }), /must be greater/);
-  assert.throws(() => computeNextReleaseVersion(mixedReleases, { overrideVersion: '0.2.0-beta.1' }), /Invalid override/);
-  assert.throws(() => computeNextReleaseVersion(mixedReleases, { overrideVersion: 'not-semver' }), /Invalid override/);
-});
-
-test('parseAppleTeamId extracts 10-char uppercase alphanumeric ID and rejects malformed identities', () => {
-  assert.equal(parseAppleTeamId('Developer ID Application: Jane Doe (ABCDE12345)'), 'ABCDE12345');
-  assert.equal(parseAppleTeamId('  Developer ID Application: Acme Corp (9Z8Y7X6W5V)\n'), '9Z8Y7X6W5V');
-
-  for (const bad of [
-    'Developer ID Application: Jane Doe',
-    'Developer ID Application: Jane Doe ()',
-    'Developer ID Application: Jane Doe (abcde12345)',
-    'Developer ID Application: Jane Doe (ABCDE1234)',
-    'Developer ID Application: Jane Doe (ABCDE123456)',
-    'Developer ID Application: Jane Doe (ABCDE-2345)',
-    '(ABCDE12345)',
-    'ABCDE12345',
-    '',
-  ]) {
-    assert.throws(() => parseAppleTeamId(bad), /Invalid Apple signing identity/);
   }
 });
 
@@ -168,20 +112,9 @@ test('stampWorkspaceVersion and CLI stamp all 4 files while leaving neighbor cra
   assert.match(cargoLock, /\[\[package\]\]\nname = "tokio"\nversion = "1\.40\.0"/);
 
   await assert.rejects(() => stampWorkspaceVersion(root, 'v0.1.3'), /Invalid workspace version/);
+  await assert.rejects(() => runVersioningCli([]), /Usage:/);
 
-  const releasesPath = path.join(root, 'releases.json');
-  await writeFile(releasesPath, JSON.stringify([{ tag_name: 'v0.1.9', draft: false, prerelease: false }]));
-
-  let out = '';
-  const sink = { write: (chunk) => { out += chunk; } };
-  await runVersioningCli(['--next-from-json', releasesPath], sink);
-  assert.equal(out, '0.1.10\n');
-
-  out = '';
-  await runVersioningCli(['--extract-team-id', 'Developer ID Application: Jane Doe (ABCDE12345)'], sink);
-  assert.equal(out, 'ABCDE12345\n');
-
-  await runVersioningCli(['--stamp', '0.2.0', '--root', root], sink);
+  await runVersioningCli(['--stamp', '0.2.0', '--root', root]);
   assert.equal(JSON.parse(await readFile(path.join(root, 'apps/desktop/package.json'), 'utf8')).version, '0.2.0');
 
   await writeFile(path.join(root, 'apps/desktop/src-tauri/Cargo.toml'), '[package]\nname = "wrong-crate"\nversion = "0.2.0"\n');

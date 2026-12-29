@@ -127,12 +127,46 @@ test('verifyReleaseArtifacts accepts valid Ed25519 release bundle and rejects ta
   );
 });
 
-test('desktop-release.yml is manual, dry-runs by default, and publishes both architectures only from main with the Release environment', () => {
+test('release-please config, manifest, and workflow orchestrate automated draft-then-promote releases', () => {
+  const rpConfig = JSON.parse(readFileSync(new URL('../../release-please-config.json', import.meta.url), 'utf8'));
+  const rpManifest = JSON.parse(readFileSync(new URL('../../.release-please-manifest.json', import.meta.url), 'utf8'));
+  const rpWorkflow = parseYaml(readFileSync(new URL('../../.github/workflows/release-please.yml', import.meta.url), 'utf8'));
+  const prTitleWorkflow = parseYaml(readFileSync(new URL('../../.github/workflows/pr-title.yml', import.meta.url), 'utf8'));
+
+  assert.equal(rpConfig['release-type'], 'simple');
+  assert.equal(rpConfig['include-v-in-tag'], true);
+  assert.equal(rpConfig['include-component-in-tag'], false, 'tags must remain vX.Y.Z for updater URLs');
+  assert.equal(rpConfig.draft, true, 'release-please must create a draft so /releases/latest never serves 404 during builds');
+  assert.match(rpManifest['.'], /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+
+  const extraPaths = (rpConfig.packages['.']['extra-files'] ?? []).map((entry) => entry.path);
+  assert.deepEqual(extraPaths, ['apps/desktop/package.json', 'apps/desktop/src-tauri/tauri.conf.json']);
+  assert.equal(extraPaths.includes('apps/desktop/src-tauri/Cargo.toml'), false, 'Cargo.toml + Cargo.lock are stamped together at build time so cargo --locked never breaks on Release PRs');
+
+  assert.equal(rpWorkflow.name, 'Release Please');
+  assert.deepEqual(rpWorkflow.on.push, { branches: ['main'] });
+  assert.ok(Object.hasOwn(rpWorkflow.on, 'workflow_dispatch'));
+  assert.deepEqual(rpWorkflow.permissions, { contents: 'write', 'pull-requests': 'write' });
+  assert.equal(rpWorkflow.concurrency['cancel-in-progress'], false);
+  assert.equal(rpWorkflow.jobs['release-desktop'].uses, './.github/workflows/desktop-release.yml');
+  assert.equal(rpWorkflow.jobs['release-desktop'].if, "${{ needs.release-please.outputs.release_created == 'true' }}");
+  assert.equal(rpWorkflow.jobs['release-desktop'].with.publish, true);
+  assert.equal(rpWorkflow.jobs['release-desktop'].with.release_tag, '${{ needs.release-please.outputs.tag_name }}');
+  assert.equal(rpWorkflow.jobs['release-desktop'].with.version, '${{ needs.release-please.outputs.version }}');
+
+  assert.deepEqual(prTitleWorkflow.on.pull_request.branches, ['main']);
+  assert.deepEqual(prTitleWorkflow.permissions, { contents: 'read' });
+});
+
+test('desktop-release.yml supports release-please workflow_call and dry-run workflow_dispatch, publishing both architectures atomically', () => {
   const workflow = parseYaml(readFileSync(workflowPath, 'utf8'));
   assert.equal(workflow.name, 'desktop-release');
-  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch'], 'releases are manual: no push, tag, or schedule trigger');
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['workflow_call', 'workflow_dispatch']);
   assert.equal(workflow.on.workflow_dispatch.inputs.publish.default, false, 'the default must never publish');
   assert.equal(workflow.on.workflow_dispatch.inputs.publish.type, 'boolean');
+  assert.equal(workflow.on.workflow_dispatch.inputs.intel.default, true, 'Intel x86_64 builds are enabled by default');
+  assert.equal(workflow.on.workflow_call.inputs.publish.default, false);
+  assert.equal(workflow.on.workflow_call.inputs.release_tag.type, 'string');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.match(workflow.concurrency.group, /inputs\.publish && 'production' \|\| github\.run_id/);
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
@@ -142,18 +176,22 @@ test('desktop-release.yml is manual, dry-runs by default, and publishes both arc
   const planRun = plan.steps.map((step) => String(step.run ?? '')).join('\n');
   assert.match(planRun, /publish=true must run on main/);
   assert.match(planRun, /require-green-ci\.mjs/);
-  assert.equal(plan.steps.find((step) => String(step.name).startsWith('Require green CI'))?.if, 'inputs.publish');
+  assert.equal(
+    plan.steps.find((step) => String(step.name).startsWith('Require green CI'))?.if,
+    "github.event_name == 'workflow_dispatch' && inputs.publish",
+  );
+  assert.match(planRun, /\.release-please-manifest\.json/);
+  assert.doesNotMatch(planRun, /Expected git tag .* created by release-please to exist/, 'draft releases do not publish git tags until promoted');
 
   assert.equal(build.environment, "${{ inputs.publish && 'Release' || '' }}", 'only a publish run touches the Release environment');
   assert.equal(build.strategy['fail-fast'], false, 'one architecture failing must not hide the other');
   assert.equal(build.strategy.matrix, '${{ fromJSON(needs.plan.outputs.matrix) }}');
-  assert.equal(workflow.on.workflow_dispatch.inputs.intel.default, false, 'Intel is opt-in until ONNX Runtime builds for it');
   const targets = plan.steps.find((step) => step.id === 'targets').run;
   assert.match(targets, /"arch":"arm64","suffix":"aarch64","runner":"macos-15"/);
   assert.match(targets, /"arch":"x86_64","suffix":"x86_64","runner":"macos-15-intel"/);
   const buildRun = build.steps.map((step) => String(step.run ?? '')).join('\n');
   assert.doesNotMatch(buildRun, /APPLE_|notarytool|EXEC_REQUIRE_SIGNING/, 'there is no Apple Developer ID, so nothing may require one');
-  assert.match(buildRun, /brew install meson ninja cmake pkgconf/, 'the audio engine needs meson on a hosted runner');
+  assert.match(buildRun, /pip" install --quiet meson ninja/, 'the audio engine needs meson on a hosted runner');
   assert.match(buildRun, /make build-dmg-oss/);
   assert.match(buildRun, /smoke-oss-dmg\.mjs/, 'the packaged DMG must boot before it can ship');
   assert.match(buildRun, /verify-release-artifacts\.mjs/);
@@ -166,10 +204,11 @@ test('desktop-release.yml is manual, dry-runs by default, and publishes both arc
   assert.match(assembleRun, /--arch "\$arch"/);
   const publish = assemble.steps.find((step) => String(step.name).startsWith('Publish GitHub Release atomically'));
   assert.equal(publish?.if, 'inputs.publish');
+  const uploadIdx = publish.run.indexOf('gh release upload "$RELEASE_TAG" --clobber');
   const draftIdx = publish.run.indexOf('--draft');
   const countIdx = publish.run.indexOf("gh release view \"$RELEASE_TAG\" --json assets --jq '.assets | length'");
   const promoteIdx = publish.run.indexOf('gh release edit "$RELEASE_TAG" --draft=false --latest');
-  assert.ok(draftIdx >= 0 && countIdx > draftIdx && promoteIdx > countIdx, 'must draft -> verify every asset -> promote latest');
+  assert.ok(uploadIdx >= 0 && draftIdx >= 0 && countIdx > draftIdx && promoteIdx > countIdx, 'must upload/draft -> verify every asset -> promote latest');
   assert.match(publish.run, /"\$asset_count" != "\$expected"/);
   for (const name of ['out/Exec-macOS-*.dmg', 'out/latest.json']) assert.ok(publish.run.includes(name), name);
   const verify = assemble.steps.find((step) => String(step.name).startsWith('Verify what the world now downloads'));

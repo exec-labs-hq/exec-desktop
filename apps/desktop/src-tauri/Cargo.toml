@@ -5,7 +5,7 @@
 #
 [package]
 name = "app-native"
-version = "0.1.0"
+version = "0.1.4"
 edition = "2021"
 description = "Resident voice-agent — Rust core + Tauri webview faces"
 

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 const OK = new Set(['success', 'skipped', 'neutral']);
 
-export function assessCi(runs, { ignore = ['desktop-release'] } = {}) {
+export function assessCi(runs, { ignore = ['desktop-release', 'Release Please'] } = {}) {
   const relevant = runs.filter((run) => !ignore.includes(run.workflowName));
   if (relevant.length === 0) return { ok: false, reason: 'no CI has run for this commit' };
   const pending = relevant.filter((run) => run.status !== 'completed');
